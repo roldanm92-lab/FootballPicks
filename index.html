@@ -4737,7 +4737,7 @@ const setMode = m => { MODE = m; try { localStorage.setItem('agent_custom_mode',
 // DATA.experts comes from build_agent.py (Action Network picks + game pages). Game picks (spreads, totals,
 // moneylines) and props not on the props.cash board are left out. The same prop from several experts is one card.
 let XG = null, xpanel = null;
-const XF = {sport: '', v: 'all', started: false};
+const XF = {sport: '', game: '', v: 'all', started: false};
 function expertGroups(){
   if (XG) return XG;
   const map = new Map();
@@ -4757,10 +4757,12 @@ function mountExperts(el){
   xpanel = el;
   el.innerHTML = `<div class="ac-wrap"><div class="ac-row ac-xbar">
       <label>Sport<select class="ac-xsport"><option value="">All<\/option><option value="nba">NBA<\/option><option value="nfl">NFL<\/option><\/select><\/label>
+      <label>Game<select class="ac-xgame"><option value="">All games<\/option><\/select><\/label>
       <label>Agent says<select class="ac-xv"><option value="all">Everything<\/option><option value="back">Agent backs it<\/option><option value="same">Agent on the same side<\/option><option value="against">Agent leans the other way<\/option><\/select><\/label>
       <label style="flex-direction:row;display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0;font-size:.9rem"><input type="checkbox" class="ac-xst"> show started games<\/label>
     <\/div><div class="ac-msg ac-xcount"><\/div><div class="ac-list ac-xlist"><\/div><\/div>`;
   el.querySelector('.ac-xsport').onchange = ev => { XF.sport = ev.target.value; renderExperts(); };
+  el.querySelector('.ac-xgame').onchange = ev => { XF.game = ev.target.value; renderExperts(); };
   el.querySelector('.ac-xv').onchange = ev => { XF.v = ev.target.value; renderExperts(); };
   el.querySelector('.ac-xst').onchange = ev => { XF.started = ev.target.checked; renderExperts(); };
   el.addEventListener('click', ev => {
@@ -4778,8 +4780,17 @@ function renderExperts(){
   const now = new Date();
   let gs = expertGroups().map(g => Object.assign(g, {v: verdict(g.e, g.pk.side)[0]}));
   const all = gs.length;
-  gs = gs.filter(g => (!XF.sport || g.pk.sport === XF.sport) &&
-    (XF.started || !(kickDate(g.e.kickoff) && kickDate(g.e.kickoff) < now)) &&
+  const live = g => XF.started || !(kickDate(g.e.kickoff) && kickDate(g.e.kickoff) < now);
+  // game list follows the sport filter and the started toggle, sorted by start time
+  const games = new Map();
+  gs.filter(g => (!XF.sport || g.pk.sport === XF.sport) && live(g)).forEach(g => {
+    const c = games.get(g.e.game) || {k: g.e.kickoff, sp: g.pk.sport, n: 0}; c.n++; games.set(g.e.game, c); });
+  if (XF.game && !games.has(XF.game)) XF.game = '';
+  const kd = k => (kickDate(k) || new Date(8.64e15)).getTime();
+  const gsel = xpanel.querySelector('.ac-xgame');
+  if (gsel) { gsel.innerHTML = '<option value="">All games<\/option>' + [...games.entries()].sort((a, b) => kd(a[1].k) - kd(b[1].k) || a[0].localeCompare(b[0]))
+      .map(([g, c]) => `<option value="${esc(g)}">${esc(g)} · ${esc((c.k || '').replace(/^\w+ /, ''))} (${c.n})<\/option>`).join(''); gsel.value = XF.game; }
+  gs = gs.filter(g => (!XF.sport || g.pk.sport === XF.sport) && live(g) && (!XF.game || g.e.game === XF.game) &&
     (XF.v === 'all' || (XF.v === 'back' && g.v === 'back') || (XF.v === 'same' && ['back', 'watch', 'lean'].includes(g.v)) || (XF.v === 'against' && ['opp', 'against'].includes(g.v))));
   gs.sort((a, b) => order[a.v] - order[b.v] || b.takers.length - a.takers.length || Math.abs(b.e.score) - Math.abs(a.e.score));
   const nb = gs.filter(g => g.v === 'back').length, na = gs.filter(g => ['opp', 'against'].includes(g.v)).length;
