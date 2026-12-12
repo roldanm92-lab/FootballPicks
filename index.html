@@ -4478,13 +4478,20 @@ function parsePick(text, sport){
   let m = /\b(over|under)\b\s*(\d+(?:\.\d+)?)?/.exec(rest) || /(?:^|\s)([ou])\s?(\d+(?:\.\d+)?)\b/.exec(rest);
   if (m) { out.side = m[1][0] === 'o' ? 'Over' : 'Under'; if (m[2]) out.line = +m[2]; }
   if (out.line == null) { const n = /\b(\d+\.5|\d+)\b/.exec(rest); if (n) out.line = +n[1]; }
-  if (od.length) out.odds = od[od.length - 1];
+  if (od.length) out.odds = od[0];
   const es = entriesFor(pl.sport, pl.name);
   const mks = new Set(es.map(e => e.market));
   const q1 = /\b(1 ?q|1 ?st quarter|first quarter|1 ?st qtr|q1)\b/.test(rest);
-  for (const [w, mk] of MK) {
-    const name = q1 && mks.has('1Q ' + mk) ? '1Q ' + mk : mk;
-    if ((' ' + rest + ' ').includes(' ' + w + ' ') && mks.has(name)) { out.market = name; break; }
+  // the market words right after "over 24.5" win; then anywhere in the text (rows can also mention other stats)
+  const near = m ? ' ' + rest.slice(m.index + m[0].length).trim().split(' ').slice(0, 5).join(' ') + ' ' : '';
+  for (let zone of [near, ' ' + rest + ' ']) {
+    if (!zone.trim()) continue;
+    zone = zone.replace(/ ?\+ ?/g, '+');
+    for (const [w, mk] of MK) {
+      const name = q1 && mks.has('1Q ' + mk) ? '1Q ' + mk : mk;
+      if (zone.includes(' ' + w + ' ') && mks.has(name)) { out.market = name; break; }
+    }
+    if (out.market) break;
   }
   if (!out.market && out.line != null) { const at = es.filter(e => e.line === out.line); if (at.length === 1) out.market = at[0].market; }
   if (out.market === 'Anytime TD' || out.market === 'Double Double') { out.side = out.side || 'Over'; if (out.line == null) out.line = 0.5; }
@@ -4509,22 +4516,50 @@ function verdict(e, side){
 const kickDate = k => { const m = /(\d+)\/(\d+),\s*(\d+):(\d+)\s*(AM|PM)/.exec(k || ''); if (!m) return null;
   const now = new Date(), mo = +m[1]; const y = now.getFullYear() + (now.getMonth() + 1 - mo > 6 ? 1 : mo - (now.getMonth() + 1) > 6 ? -1 : 0);
   return new Date(y, mo - 1, +m[2], (+m[3] % 12) + (m[5] === 'PM' ? 12 : 0), +m[4]); };
-function reasons(e){
+// Everything is stated from the side the user picked: board data counts overs, so for an under pick the
+// rates are flipped (went under = didn't go over; pushes count as under) and signals read + = your side.
+const sgnTxt = x => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x);
+function reasons(e, side){
+  side = side || e.side;
+  const U = side === 'Under', w = U ? 'under' : 'over', flip = x => U ? 1 - x : x;
   const out = [], a = e.arch_sum || {}, s = e.pos_sum || {}, f = e.form || {}, fl = e.form_lane;
-  if (fl) {
+  if (fl && !U) {
     if (fl.lane === 'Chances') out.push(['Chances lane', `${fl.rebCh} rebound chances a game (last 10) = ${fl.chances}x the line of ${e.line}; the price implies ${pct(fl.fair)}.`]);
     else out.push(['Form lane', `Hits ${pct(fl.rate)} (L10 + season), L20 ${fl.L20 ?? '–'}%, L5 ${fl.L5 ?? '–'}%; the price implies ${pct(fl.fair)} → ${Math.round(fl.edge * 100)} pts of edge.`]);
   }
-  if (a.n) out.push(['Same type vs ' + e.opp, `${e.arch} players went over ${a.overs} of ${a.n} (${pct(a.rate)}); priced at ${pct(a.imp)}. Median ${a.med > 0 ? '+' : ''}${a.med} vs their line.`,
+  const med = m => `Median result ${m > 0 ? '+' : ''}${m} vs their line.`;
+  if (a.n) out.push(['Same type vs ' + e.opp, `${e.arch} players went ${w} ${U ? a.n - a.overs : a.overs} of ${a.n} (${pct(flip(a.rate))}); the ${w} was priced at ${pct(flip(a.imp))}. ${med(a.med)}`,
     (e.arch_games || []).map(g => `${g[0]} ${g[1]}→${g[2]} (${g[3]})`).join(' · ')]);
-  if (s.n) out.push(['All ' + e.pos + 's vs ' + e.opp, `Over ${s.overs} of ${s.n} (${pct(s.rate)}), priced at ${pct(s.imp)}. Median ${s.med > 0 ? '+' : ''}${s.med}.`]);
-  if ((e.comp_games || []).length) out.push(['Comps vs ' + e.opp, `Closest comps: ${(e.comps || []).map(c => c[0]).join(', ')}.`,
-    e.comp_games.map(g => `${g[0]} ${g[1]}→${g[2]} ${g[3]}`).join(' · ')]);
-  const ex = e.tdProb != null ? `TD chance ${e.tdProb}%` : (e.projection != null ? `Projection ${e.projection}` : '');
-  out.push(['Player & market', `Hit L10 ${f.L10 ?? '–'}%, season ${f.season ?? '–'}% (${f.n ?? 0} gms), L10 avg ${f.l10avg ?? '–'}. ${ex}${ex ? '. ' : ''}Defense rank ${e.dvp ?? '–'} (1 = toughest).`,
+  if (s.n) out.push(['All ' + e.pos + 's vs ' + e.opp, `Went ${w} ${U ? s.n - s.overs : s.overs} of ${s.n} (${pct(flip(s.rate))}); the ${w} was priced at ${pct(flip(s.imp))}. ${med(s.med)}`]);
+  if ((e.comp_games || []).length) {
+    const hits = e.comp_games.filter(g => g[3] === (U ? 'U' : 'O')).length;
+    out.push(['Comps vs ' + e.opp, `Closest comps: ${(e.comps || []).map(c => c[0]).join(', ')}. ${hits} of ${e.comp_games.length} of their games here went ${w}.`,
+      e.comp_games.map(g => `${g[0]} ${g[1]}→${g[2]} ${g[3]}`).join(' · ')]);
+  }
+  const hr = x => x == null ? '–' : (U ? 100 - x : x) + '%';
+  const ex = e.tdProb != null ? `TD chance ${e.tdProb}%` : (e.projection != null ? `Projection ${e.projection} vs line ${e.line}` : '');
+  out.push(['Player & market', `Went ${w} ${e.line}: L10 ${hr(f.L10)}, season ${hr(f.season)} (${f.n ?? 0} gms). L10 avg ${f.l10avg ?? '–'}. ${ex}${ex ? '. ' : ''}Defense rank ${e.dvp ?? '–'} (1 = toughest).`,
     `Game total ${e.total ?? '–'}, spread ${e.fav ?? ''} ${e.spread ?? ''}`]);
-  const sg = Object.entries(e.signals || {}).filter(([, v]) => v[1]).map(([k, v]) => `${NAMES[k] || k} ${v[0] > 0 ? '+' : ''}${v[0]}`);
-  if (sg.length) out.push(['Signals (+ = over, − = under)', `Score ${e.score > 0 ? '+' : ''}${e.score} · matchup core ${e.core > 0 ? '+' : ''}${e.core}`, sg.join(' · ')]);
+  const k = U ? -1 : 1;
+  const sg = Object.entries(e.signals || {}).filter(([, v]) => v[1]).map(([n, v]) => `${NAMES[n] || n} ${sgnTxt(+(k * v[0]).toFixed(2))}`);
+  if (sg.length) out.push([`Signals (+ = favors the ${w})`, `Score ${sgnTxt(+(k * e.score).toFixed(3))} · matchup core ${sgnTxt(+(k * e.core).toFixed(3))}`, sg.join(' · ')]);
+  return out;
+}
+// why the agent doesn't back the side the user picked
+function sideWhy(e, side){
+  if (side === e.side) return e.why || [];
+  const out = [], w = side.toLowerCase(), sc = Math.abs(e.score).toFixed(2);
+  if (e.conf) out.push(`The agent has a ${e.conf} play on the ${e.side.toLowerCase()} here.`);
+  else if (Math.abs(e.score) >= 0.15) out.push(`Its signals point to the ${e.side.toLowerCase()} (score ${sc} toward the ${e.side.toLowerCase()}), so it has no case for the ${w}.`);
+  else out.push(`Its signals are split (score ${sc}, needs 0.15), so nothing clearly favors the ${w} either.`);
+  const sig = e.signals || {}, comps = sig.comps || [0, 0];
+  if (side === 'Under') {
+    if (e.sport === 'nba') out.push('The agent doesn\'t play NBA unders: they have lost money in its replay.');
+    else out.push(`NFL unders need a matchup core of −0.35 or lower (more under); this one is ${sgnTxt(+e.core.toFixed(2))}.`);
+  } else {
+    if (e.sport === 'nba') out.push('NBA overs come from the Form / Chances lanes, and this prop isn\'t in one.');
+    else out.push(`NFL overs need comps backing (+0.30 over 2+ games) and a matchup core of +0.25 or higher; this one has comps ${sgnTxt(+comps[0].toFixed(2))} over ${comps[1]} games, core ${sgnTxt(+e.core.toFixed(2))}.`);
+  }
   return out;
 }
 
@@ -4655,13 +4690,13 @@ function card(pk){
   if (pk.odds != null && price != null && pk.odds !== price) notes.push(`Your price ${fmtOdds(pk.odds)} vs board ${fmtOdds(price)}${est ? ' (estimated)' : ''}.`);
   const k = kickDate(e.kickoff); if (k && k < new Date()) notes.push('This game has started.');
   const st = stale(e.sport); if (st.length) notes.push('Stale data: ' + st.join('; ') + '. Treat the read with caution.');
-  const why = e.why || [];
+  const why = sideWhy(e, pk.side);
   return `<article class="ac-card ${code}">
     <div class="ac-top"><span class="ac-pick">${label}<\/span><span class="ac-v">${esc(vtext)}<\/span>${e.lane ? `<span class="ac-v">${esc(e.lane)}<\/span>` : ''}
       <span class="ac-sub">${pk.odds != null ? fmtOdds(pk.odds) + ' yours · ' : ''}board ${fmtOdds(price)}${est ? ' est.' : ''}<\/span>${del}<\/div>
     <div class="ac-sub">${esc(e.sport.toUpperCase())} · ${esc(e.pos)} · ${esc(e.arch || 'no type')} · ${esc(e.team)} vs ${esc(e.opp)} · ${esc(e.kickoff || '')} · agent's side: <b>${esc(e.side)}<\/b>${e.conf ? ' (' + esc(e.conf) + ')' : ''}${(e.agree || []).length ? ' · agrees: ' + e.agree.map(x => NAMES[x] || x).join(', ') : ''}<\/div>
-    <div class="ac-why">${reasons(e).map(r => `<div><div class="ac-k">${esc(r[0])}<\/div><div>${esc(r[1])}<\/div>${r[2] ? `<div class="ac-g">${esc(r[2])}<\/div>` : ''}<\/div>`).join('')}<\/div>
-    ${why.length ? `<div><div class="ac-k">Why it isn't a play${e.side !== pk.side ? ' on the ' + esc(e.side.toLowerCase()) : ''}<\/div><ul class="ac-no">${why.map(w => `<li>${esc(w)}<\/li>`).join('')}<\/ul><\/div>` : ''}
+    <div class="ac-why">${reasons(e, pk.side).map(r => `<div><div class="ac-k">${esc(r[0])}<\/div><div>${esc(r[1])}<\/div>${r[2] ? `<div class="ac-g">${esc(r[2])}<\/div>` : ''}<\/div>`).join('')}<\/div>
+    ${why.length ? `<div><div class="ac-k">Why the agent doesn't back the ${esc((pk.side || '').toLowerCase())}<\/div><ul class="ac-no">${why.map(w => `<li>${esc(w)}<\/li>`).join('')}<\/ul><\/div>` : ''}
     ${(e.risks || []).length ? `<div class="ac-risk">Risk: ${esc(e.risks.join('; '))}<\/div>` : ''}
     ${(e.teammates_out || []).length ? `<div class="ac-sub">Teammates out: ${esc(e.teammates_out.join(', '))}<\/div>` : ''}
     ${notes.map(n => `<div class="ac-sub">Note: ${esc(n)}<\/div>`).join('')}
@@ -4702,6 +4737,8 @@ function page(data){
   const t = tabs(m => { setMode(m); apply(); }, MODE);
   wrap.insertBefore(t, note || bar); wrap.insertBefore(box, bar);
   mountPanel(box); apply();
+  // + Agent on the agent's own plays (the list re-renders on every filter change)
+  new MutationObserver(addButtons).observe(list, {childList: true}); addButtons();
 }
 
 /* ---------- picks page (Board UI hub) ---------- */
@@ -4739,27 +4776,63 @@ function hub(){
     addButtons();
   }
 }
-// "+ Agent" on expert pick rows that match a props.cash prop
+// "+ Agent" buttons, on every tab: next to each favorite star (game cards, Props Lab, Top Bets, the agent's
+// own plays, My bets, UFC...) and on expert pick rows without a star. A button only appears when the row is an
+// NFL/NBA player prop on the props.cash board; tapping it again takes the pick back out of My picks.
+const STARS = '.pstar, .pl-star, .tb-star, .ui-ag-star, .ufc-star, .star';
+const ROWS = '.pickrow, .pl-row2, .pl-top, .tb-card, .pl-card, article, tr, li';
+const keyOf = pk => [pk.sport, pk.player, pk.market, pk.side, pk.line].join('|');
+const isAdded = pk => picks.some(p => keyOf(p) === keyOf(pk));
+function rowText(row){
+  const odds = (row.querySelector('.pl-odds, .pl-odds-s, .ui-ag-odds') || {}).textContent || '';
+  const nm = row.querySelector('.pl-name');
+  if (nm) {   // Props Lab: name, then "Over 24.5 Points" / "O 24.5 Points"
+    const bet = row.querySelector('.pl-top-bet b') || nm.nextElementSibling;
+    return (nm.childNodes[0] ? nm.childNodes[0].textContent : nm.textContent) + ' ' + (bet ? bet.textContent : '') + ' ' + odds;
+  }
+  const main = row.querySelector('.ptext, .tb-bet, .ui-ag-pick, .pick');
+  return (main ? main.textContent : row.textContent) + ' ' + odds;
+}
+function makeButton(pk, row){
+  const b = document.createElement('button'); b.className = 'ac-add'; b.type = 'button';
+  const paint = () => { const on = isAdded(pk); b.classList.toggle('on', on); b.textContent = on ? '✓ Agent' : '+ Agent';
+    b.title = (on ? 'Remove ' : 'Add ') + `${pk.player} ${pk.side} ${pk.line ?? ''} ${pk.market}` + (on ? ' from' : ' to') + ' My picks on the Agent tab'; };
+  b.onclick = ev => { ev.stopPropagation(); ev.preventDefault();
+    if (isAdded(pk)) { picks = picks.filter(p => keyOf(p) !== keyOf(pk)); save(picks); renderPanel(); updateCount(); paint(); toast('Removed from My picks'); return; }
+    const who = row.querySelector('.pwho, .tb-why, .pl-sub');
+    addPick(Object.assign({}, pk, {src: who ? who.textContent.trim().slice(0, 80) : 'site'})); paint();
+    const e = entryFor(pk); toast(`Added to My picks${e ? ' · ' + verdict(e, pk.side)[1] : ''}`); };
+  b.addEventListener('mousedown', ev => ev.stopPropagation()); b.addEventListener('touchstart', ev => ev.stopPropagation(), {passive: true});
+  paint(); return b;
+}
+function pickFrom(row){
+  const text = rowText(row);
+  if (!/\b(over|under|anytime|to score|td|yes)\b|\b[ou]\s?\d/i.test(text)) return null;
+  const pk = parsePick(text);
+  if (!pk.player || !pk.market) return null;
+  pk.side = pk.side || 'Over';
+  return entryFor(pk) ? pk : null;
+}
 let btnTimer = null;
 function addButtons(){
   if (!BOARD.length || btnTimer) return;
   btnTimer = setTimeout(() => { btnTimer = null;
-    document.querySelectorAll('.pickrow:not([data-ac])').forEach(row => {
+    document.querySelectorAll(STARS).forEach(star => {
+      if (star.dataset.ac || star.closest('.ac-wrap')) return;
+      star.dataset.ac = '1';
+      const row = star.closest(ROWS); if (!row || row.dataset.acDone) return;
+      const pk = pickFrom(row); if (!pk) return;
+      row.dataset.acDone = '1';
+      star.insertAdjacentElement('afterend', makeButton(pk, row));
+    });
+    document.querySelectorAll('.pickrow:not([data-ac-done]):not([data-ac]), #list article.t:not([data-ac])').forEach(row => {
       row.dataset.ac = '1';
-      if (row.closest('#agentView')) return;
-      const tx = row.querySelector('.ptext'); if (!tx) return;
-      const text = tx.textContent;
-      if (!/\b(over|under|o\s?\d|u\s?\d|anytime|to score|td)\b/i.test(text)) return;
-      const pk = parsePick(text + ' ' + ((row.querySelector('.pl-odds') || {}).textContent || ''));
-      if (!pk.player || !pk.market) return;
-      const b = document.createElement('button'); b.className = 'ac-add'; b.type = 'button'; b.textContent = '+ Agent';
-      b.title = `Add ${pk.player} ${pk.side || ''} ${pk.line ?? ''} ${pk.market} to My picks on the Agent tab`;
-      b.onclick = ev => { ev.stopPropagation(); ev.preventDefault();
-        const who = row.querySelector('.pwho'); pk.src = who ? who.textContent.trim().slice(0, 80) : 'expert';
-        pk.side = pk.side || 'Over'; addPick(pk); b.classList.add('on'); b.textContent = '✓ Added';
-        const e = entryFor(pk); toast(`Added to My picks${e ? ' · ' + verdict(e, pk.side)[1] : ''}`); };
-      tx.parentElement.style.minWidth = '0';
-      row.appendChild(b);
+      if (row.closest('.ac-wrap')) return;
+      const pk = pickFrom(row); if (!pk) return;
+      row.dataset.acDone = '1';
+      const tx = row.querySelector('.ptext'); if (tx) tx.parentElement.style.minWidth = '0';
+      const top = row.querySelector(':scope > .top');
+      (top || row).appendChild(makeButton(pk, row));
     });
   }, 150);
 }
