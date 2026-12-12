@@ -499,6 +499,10 @@
   /* sport tab row scrolls sideways on phones (added by build_action_daily.py) */
   /* ===== board-upgrades v1 (board_upgrades.py): sport dropdown, started filter, Top Bets ===== */
   body.ui-sheet .topbar{z-index:70;}
+/* line-vs-money v1 */
+.lvm{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font:700 11px/16px var(--f-read);vertical-align:1px;}
+.lvm.strong{background:#1f6feb;color:#fff;}
+.lvm.weak{background:transparent;color:var(--muted);border:1px solid var(--line);font-weight:600;}
 </style>
 </head>
 <body>
@@ -1542,6 +1546,40 @@ function updateDropCounts(){
   $('#expertDropCount').textContent = (eOn<eTotal) ? `${eOn}/${eTotal}` : '';
 }
 
+/* line-vs-money v1 */
+const LVM_NOTE = {
+  strong: 'How this has done: in college basketball from Nov 26 to Dec 11, the team the line moved toward covered 40 of 69 times (58%). Still being tested, so don\'t bet on this alone.',
+  weak:   'How this has done: smaller moves like this went 83-80 (51%), no better than a coin flip. For context only.',
+  untested: 'Not tested yet for this sport.'
+};
+function lineVsMoney(sport, g){
+  if(!['ncaab','nba','cfb','nfl'].includes(sport)) return null;   // point-spread sports only (NHL puck line is fixed at 1.5)
+  const P = (g && g.pro) || {};
+  const p = P.projections, sh = P.sharp, pub = P.public;
+  const num = v => { const x = parseFloat(String(v==null?'':v).replace(/[^0-9.+-]/g,'').replace(/^\+/,'')); return isFinite(x) ? x : null; };
+  const pk = v => /^\s*pk/i.test(String(v||'')) ? 0 : num(v);
+  const ref = p || sh || pub;
+  if(!ref) return null;
+  const open1 = pk(ref.Open1);
+  const cur1 = p ? pk(p.Consensus1) : null;          // consensus only: BestLine cells can hold alt lines
+  if(open1===null || cur1===null) return null;
+  const move = cur1 - open1;                          // < 0: line moved toward Team1
+  if(Math.abs(move) < 1 || Math.abs(move) > 7) return null;
+  const side = move < 0 ? 1 : 2;
+  const src = (pub && num(pub.MoneyPct1)!==null) ? pub : sh;
+  if(!src) return null;
+  const m1 = num(src.MoneyPct1), b1 = num(src.BetPct1);
+  if(m1===null) return null;
+  const money = side===1 ? m1 : 100 - m1;
+  const bets = b1===null ? null : (side===1 ? b1 : 100 - b1);
+  if(money >= 50) return null;
+  const tier = (Math.abs(move) >= 2 && money <= 45) ? 'strong' : 'weak';
+  const name = side===1 ? (ref.Team1 || g.team1) : (ref.Team2 || g.team2);
+  const fmt = x => (x>0?'+':'') + x;
+  const lineNow = side===1 ? cur1 : -cur1, lineOpen = side===1 ? open1 : -open1;
+  return {side, name, move: Math.abs(move), money, bets, tier, lineNow: fmt(lineNow), lineOpen: fmt(lineOpen),
+          tested: sport==='ncaab'};
+}
 function renderGameCard(sport, g){
   const groups = visiblePickGroupsForGame(sport, g);
   const wasNarrowed = S[sport].filters.excludedExperts.size>0;
@@ -1556,12 +1594,13 @@ function renderGameCard(sport, g){
   const timeLabel = g.timeIsReal ? g.date.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}) : 'TBD';
   const dateLabel = g.dateIsReal ? g.date.toLocaleDateString([], {weekday:'short',month:'short',day:'numeric'}) : '';
 
+  const LVM = lineVsMoney(sport, g);
   const header = document.createElement('div');
   header.className = 'gh';
   header.innerHTML = `
     <div class="time">${timeLabel}<div class="meta">${g.network||''}</div>${gameStarted(g)?'<div class="livetag">'+esc(g.status||'Started')+'</div>':''}</div>
     <div class="teams">${esc(g.team2||'')}<span class="vs">@</span>${esc(g.team1||'')}
-      <div class="meta">${g.bets?g.bets+' &middot; ':''}${totalTakers} pick${totalTakers===1?'':'s'}</div>
+      <div class="meta">${g.bets?g.bets+' &middot; ':''}${totalTakers} pick${totalTakers===1?'':'s'}${LVM && (LVM.tier==='strong' || !LVM.tested) ? `<span class="lvm ${LVM.tier}" title="The line moved toward ${esc(LVM.name)} even though only ${LVM.money}% of the money is on them">Line moving toward ${esc(LVM.name)}</span>` : ''}</div>
     </div>
     <div class="picksbadge">${totalTakers||''}</div>
     <div class="chevron">▶</div>
@@ -1644,6 +1683,12 @@ function renderGameCard(sport, g){
         const nm = i => i===1 ? n1 : n2;
         html += col('⚠ Sharp vs model', `<div class="conflict">Sharp Action on <b>${nm(sharpSide)}</b>, model on <b>${nm(modelSide)}</b>.</div><div class="propnote">Sharp won all 5 of these in the 10/21–10/22 NBA review.</div>`);
       }
+    }
+    if(LVM){
+      const tl = LVM.tier==='strong' ? 'Line vs. public ✓' : 'Line vs. public';
+      const pts = LVM.move + (LVM.move===1 ? ' point' : ' points');
+      const share = LVM.money + '% of the money' + (LVM.bets!==null ? ' (' + LVM.bets + '% of bets)' : '');
+      html += col(tl, `<div><b>${esc(LVM.name)}</b> opened ${esc(LVM.lineOpen)} and is now ${esc(LVM.lineNow)}. The line moved ${pts} toward ${esc(LVM.name)} even though only ${share} is on them. When books move a line against most of the money, it usually means respected bettors are on that side.</div><div class="propnote">${LVM.tested ? LVM_NOTE[LVM.tier] : LVM_NOTE.untested}</div>`);
     }
     /* vsin-peterson */
     if(g.pro.vsin){
