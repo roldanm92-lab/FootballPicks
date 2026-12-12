@@ -68,6 +68,36 @@ def ensure_tab(html):
         i = m[-1].end()
     return html[:i] + TAB + '\n' + html[i:], True
 
+def expert_picks(html):
+    """2026-12-12: every NFL/NBA expert pick on the picks page (Action Network picks + game pages), for the
+    Expert picks sub-tab. The page's script matches each pick to a props.cash prop; game picks are ignored there."""
+    out, seen = [], set()
+    def add(sport, d):
+        for key in ('action', 'action_deep'):
+            for r in ((d or {}).get(key) or {}).get('rows') or []:
+                pick = str(r.get('Pick') or '').strip()
+                who = str(r.get('Analyst') or '').strip()
+                if not pick or (who, pick) in seen or len(pick) > 80:
+                    continue
+                seen.add((who, pick))
+                val = lambda *ks: next((str(r[k]) for k in ks if r.get(k) not in (None, '', 'None')), '')
+                out.append(dict(sport=sport, analyst=who, record=val('AnalystRecord', 'Record'), pick=pick,
+                                units=val('Wager', 'Units'), posted=val('Posted'), matchup=val('Matchup', 'GameSlug'),
+                                url=val('SourceUrl')))
+    m = re.search(r'window\.EMBEDDED\s*=\s*\{[^\n]*?[{,]\s*nfl\s*:\s*', html)
+    if m:
+        try:
+            add('nfl', json.JSONDecoder().raw_decode(html[m.end():])[0])
+        except ValueError:
+            print('warning: NFL expert picks not readable')
+    m = re.search(r'window\.EMBEDDED_NBA\s*=\s*(.*?);\s*\n', html)
+    if m:
+        try:
+            add('nba', json.loads(m.group(1)))
+        except ValueError:
+            print('warning: NBA expert picks not readable')
+    return out
+
 CUSTOM_START, CUSTOM_END = '<!-- agent-custom:start -->', '<!-- agent-custom:end -->'
 
 def ensure_custom(html, js):
@@ -231,7 +261,8 @@ def main():
     custom_js = open(os.path.join(HERE, 'agent_custom.js'), encoding='utf-8').read()
 
     tpl = open(os.path.join(HERE, 'card_template.html'), encoding='utf-8').read()
-    payload = json.dumps({'plays': plays, 'scraped': scraped, 'summary': summary, 'board': board,
+    experts = expert_picks(html)
+    payload = json.dumps({'plays': plays, 'scraped': scraped, 'summary': summary, 'board': board, 'experts': experts,
                           'ages': ages, 'stale_hours': lim,
                           'built': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})
     page = ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'

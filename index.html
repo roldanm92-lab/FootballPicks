@@ -4412,7 +4412,7 @@ window.addEventListener('storage', e => { if (e.key === KEY) { picks = load(); r
 
 /* ---------- board index and pick parsing ---------- */
 function setData(d){
-  DATA = d; BOARD = (d && d.board) || [];
+  DATA = d; BOARD = (d && d.board) || []; XG = null;
   IDX = {byPlayer: new Map(), names: []};
   for (const e of BOARD) {
     const k = e.sport + '|' + norm(e.player);
@@ -4449,7 +4449,11 @@ const MK = [
   ['receptions','Receptions'],['catches','Receptions'],['recs','Receptions'],['targets','Targets'],
   ['tackles assists','Tackles + Assists'],['tackles','Tackles'],
   ['anytime touchdown','Anytime TD'],['anytime td','Anytime TD'],['to score','Anytime TD'],['atd','Anytime TD'],['td scorer','Anytime TD'],
-];
+  // Action Network shorthand (expert picks: "T.DeVito u29.5 Pass Att", "J.Cook o20.5 Rush Att", "o0.5 Int")
+  ['pass att','Pass Attempts'],['pass comp','Pass Completions'],['rush att','Rush Attempts'],['int','Interceptions Thrown'],
+  ['longest rec','Longest Reception'],['rec','Receptions'],['3pt made','3-Pointers'],['threes made','3-Pointers'],
+  ['pts+rebs+asts','Pts + Reb + Ast'],['pts+rebs','Pts + Reb'],['pts+asts','Pts + Ast'],['rebs+asts','Reb + Ast'],
+].sort((a, b) => b[0].length - a[0].length);
 function findPlayer(t, sport, t2){
   if (!IDX) return null;
   const cands = IDX.names.filter(x => !sport || x.sport === sport);
@@ -4676,10 +4680,11 @@ function stale(only){
     const h = (new Date() - new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5])) / 36e5; if (h > lim) out.push(`${sp.toUpperCase()} data is ${Math.round(h)} h old`); }
   return out;
 }
-function card(pk){
+function card(pk, opt){
+  opt = opt || {};
   const e = BOARD.length ? entryFor(pk) : null;
   const label = `${esc(pk.player)} ${pk.side || ''} ${pk.line ?? ''} ${esc(pk.market || '')}`;
-  const del = `<button class="ac-btn ac-x" data-acdel="${esc(pk.id)}">Remove<\/button>`;
+  const del = opt.controls != null ? opt.controls : `<button class="ac-btn ac-x" data-acdel="${esc(pk.id)}">Remove<\/button>`;
   if (!e) return `<article class="ac-card nf"><div class="ac-top"><span class="ac-pick">${label || esc(pk.text)}<\/span><span class="ac-v">Not on today's board<\/span>${del}<\/div>
     <div class="ac-sub">${pk.text && pk.text !== label ? esc(pk.text) + ' · ' : ''}This prop isn't in the latest props.cash data${BOARD.length ? '' : ' (the agent page hasn\'t been rebuilt with board data yet)'}, so the agent can't read it.<\/div><\/article>`;
   const [code, vtext] = verdict(e, pk.side);
@@ -4687,13 +4692,14 @@ function card(pk){
   const notes = [];
   if (pk.line != null && pk.line !== e.line) notes.push(`The agent read is at the board line ${e.line}; yours is ${pk.line}. ` +
     ((pk.side === 'Over') === (pk.line < e.line) ? 'Yours is the easier number.' : 'Yours is the harder number, so the read is less favorable than shown.'));
-  if (pk.odds != null && price != null && pk.odds !== price) notes.push(`Your price ${fmtOdds(pk.odds)} vs board ${fmtOdds(price)}${est ? ' (estimated)' : ''}.`);
+  if (pk.odds != null && price != null && pk.odds !== price) notes.push(`${opt.head ? 'Their' : 'Your'} price ${fmtOdds(pk.odds)} vs board ${fmtOdds(price)}${est ? ' (estimated)' : ''}.`);
   const k = kickDate(e.kickoff); if (k && k < new Date()) notes.push('This game has started.');
   const st = stale(e.sport); if (st.length) notes.push('Stale data: ' + st.join('; ') + '. Treat the read with caution.');
   const why = sideWhy(e, pk.side);
   return `<article class="ac-card ${code}">
     <div class="ac-top"><span class="ac-pick">${label}<\/span><span class="ac-v">${esc(vtext)}<\/span>${e.lane ? `<span class="ac-v">${esc(e.lane)}<\/span>` : ''}
-      <span class="ac-sub">${pk.odds != null ? fmtOdds(pk.odds) + ' yours · ' : ''}board ${fmtOdds(price)}${est ? ' est.' : ''}<\/span>${del}<\/div>
+      <span class="ac-sub">${pk.odds != null ? fmtOdds(pk.odds) + (opt.head ? ' their price' : ' yours') + ' · ' : ''}board ${fmtOdds(price)}${est ? ' est.' : ''}<\/span>${del}<\/div>
+    ${opt.head || ''}
     <div class="ac-sub">${esc(e.sport.toUpperCase())} · ${esc(e.pos)} · ${esc(e.arch || 'no type')} · ${esc(e.team)} vs ${esc(e.opp)} · ${esc(e.kickoff || '')} · agent's side: <b>${esc(e.side)}<\/b>${e.conf ? ' (' + esc(e.conf) + ')' : ''}${(e.agree || []).length ? ' · agrees: ' + e.agree.map(x => NAMES[x] || x).join(', ') : ''}<\/div>
     <div class="ac-why">${reasons(e, pk.side).map(r => `<div><div class="ac-k">${esc(r[0])}<\/div><div>${esc(r[1])}<\/div>${r[2] ? `<div class="ac-g">${esc(r[2])}<\/div>` : ''}<\/div>`).join('')}<\/div>
     ${why.length ? `<div><div class="ac-k">Why the agent doesn't back the ${esc((pk.side || '').toLowerCase())}<\/div><ul class="ac-no">${why.map(w => `<li>${esc(w)}<\/li>`).join('')}<\/ul><\/div>` : ''}
@@ -4715,7 +4721,8 @@ let countEls = [];
 function updateCount(){ countEls = countEls.filter(el => el.isConnected); for (const el of countEls) el.textContent = picks.length ? ` (${picks.length})` : ''; }
 function tabs(onSwitch, mode){
   const bar = document.createElement('div'); bar.className = 'ac-tabs'; bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'Agent views');
-  bar.innerHTML = `<button data-acmode="agent" aria-pressed="${mode === 'agent'}"><span>Agent plays<\/span><\/button><button data-acmode="custom" aria-pressed="${mode === 'custom'}"><span>My picks<span class="ac-n"><\/span><\/span><\/button>`;
+  const nx = expertGroups().filter(g => !(kickDate(g.e.kickoff) && kickDate(g.e.kickoff) < new Date())).length;
+  bar.innerHTML = `<button data-acmode="agent" aria-pressed="${mode === 'agent'}"><span>Agent plays<\/span><\/button><button data-acmode="custom" aria-pressed="${mode === 'custom'}"><span>My picks<span class="ac-n"><\/span><\/span><\/button><button data-acmode="experts" aria-pressed="${mode === 'experts'}"><span>Expert picks${nx ? ` (${nx})` : ''}<\/span><\/button>`;
   bar.onclick = ev => { const b = ev.target.closest('[data-acmode]'); if (!b) return;
     bar.querySelectorAll('[data-acmode]').forEach(x => x.setAttribute('aria-pressed', x === b)); onSwitch(b.dataset.acmode); };
   countEls.push(bar.querySelector('.ac-n')); updateCount();
@@ -4726,17 +4733,81 @@ try { MODE = localStorage.getItem('agent_custom_mode') || 'agent'; } catch(e) {}
 if (/[?&#]mypicks\b/.test(location.href)) MODE = 'custom';
 const setMode = m => { MODE = m; try { localStorage.setItem('agent_custom_mode', m); } catch(e) {} };
 
+/* ---------- Expert picks: every NFL/NBA expert prop pick on the site, read by the agent ---------- */
+// DATA.experts comes from build_agent.py (Action Network picks + game pages). Game picks (spreads, totals,
+// moneylines) and props not on the props.cash board are left out. The same prop from several experts is one card.
+let XG = null, xpanel = null;
+const XF = {sport: '', v: 'all', started: false};
+function expertGroups(){
+  if (XG) return XG;
+  const map = new Map();
+  for (const x of (DATA && DATA.experts) || []) {
+    const pk = parsePick(x.pick, x.sport);
+    if (!pk.player || !pk.market) continue;
+    pk.side = pk.side || 'Over';
+    const e = entryFor(pk); if (!e) continue;
+    const k = keyOf(pk);
+    if (!map.has(k)) map.set(k, {pk, e, takers: []});
+    map.get(k).takers.push(x);
+  }
+  XG = [...map.values()];
+  return XG;
+}
+function mountExperts(el){
+  xpanel = el;
+  el.innerHTML = `<div class="ac-wrap"><div class="ac-row ac-xbar">
+      <label>Sport<select class="ac-xsport"><option value="">All<\/option><option value="nba">NBA<\/option><option value="nfl">NFL<\/option><\/select><\/label>
+      <label>Agent says<select class="ac-xv"><option value="all">Everything<\/option><option value="back">Agent backs it<\/option><option value="same">Agent on the same side<\/option><option value="against">Agent leans the other way<\/option><\/select><\/label>
+      <label style="flex-direction:row;display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0;font-size:.9rem"><input type="checkbox" class="ac-xst"> show started games<\/label>
+    <\/div><div class="ac-msg ac-xcount"><\/div><div class="ac-list ac-xlist"><\/div><\/div>`;
+  el.querySelector('.ac-xsport').onchange = ev => { XF.sport = ev.target.value; renderExperts(); };
+  el.querySelector('.ac-xv').onchange = ev => { XF.v = ev.target.value; renderExperts(); };
+  el.querySelector('.ac-xst').onchange = ev => { XF.started = ev.target.checked; renderExperts(); };
+  el.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-acx]'); if (!b) return;
+    const g = expertGroups().find(x => keyOf(x.pk) === b.dataset.acx); if (!g) return;
+    if (isAdded(g.pk)) { picks = picks.filter(p => keyOf(p) !== keyOf(g.pk)); save(picks); toast('Removed from My picks'); }
+    else { addPick(Object.assign({}, g.pk, {src: g.takers.map(t => t.analyst).join(', ').slice(0, 80)}), true); toast('Added to My picks'); }
+    renderPanel(); updateCount(); renderExperts();
+  });
+}
+function renderExperts(){
+  if (!xpanel) return;
+  const list = xpanel.querySelector('.ac-xlist'); if (!list) return;
+  const order = {back: 0, watch: 1, lean: 2, none: 3, opp: 4, against: 5};
+  const now = new Date();
+  let gs = expertGroups().map(g => Object.assign(g, {v: verdict(g.e, g.pk.side)[0]}));
+  const all = gs.length;
+  gs = gs.filter(g => (!XF.sport || g.pk.sport === XF.sport) &&
+    (XF.started || !(kickDate(g.e.kickoff) && kickDate(g.e.kickoff) < now)) &&
+    (XF.v === 'all' || (XF.v === 'back' && g.v === 'back') || (XF.v === 'same' && ['back', 'watch', 'lean'].includes(g.v)) || (XF.v === 'against' && ['opp', 'against'].includes(g.v))));
+  gs.sort((a, b) => order[a.v] - order[b.v] || b.takers.length - a.takers.length || Math.abs(b.e.score) - Math.abs(a.e.score));
+  const nb = gs.filter(g => g.v === 'back').length, na = gs.filter(g => ['opp', 'against'].includes(g.v)).length;
+  xpanel.querySelector('.ac-xcount').textContent = all ? `${gs.length} expert prop picks shown · agent backs ${nb} · leans the other way on ${na}. Game picks (spreads, totals) and props not on the props.cash board are left out.` : '';
+  if (!(DATA && DATA.experts)) { list.innerHTML = '<p class="ac-msg">No expert picks in this build yet. They appear after the next Run all or button B build.<\/p>'; return; }
+  list.innerHTML = gs.length ? gs.map(g => {
+    const t = g.takers, first = t[0];
+    const who = t.slice(0, 3).map(x => `<b>${esc(x.analyst)}<\/b>${x.units ? ' · ' + esc(x.units) : ''}${x.record ? ' · ' + esc(x.record) : ''}${x.posted ? ' · ' + esc(x.posted) : ''}`).join('<br>') + (t.length > 3 ? `<br>+${t.length - 3} more` : '');
+    const head = `<div class="ac-sub">${t.length > 1 ? `<span class="ac-v">${t.length} experts<\/span> ` : ''}${who}${first.pick ? `<br><span class="ac-g">“${esc(first.pick)}”<\/span>` : ''}<\/div>`;
+    const on = isAdded(g.pk);
+    const ctl = `<button class="ac-add ac-x ${on ? 'on' : ''}" data-acx="${esc(keyOf(g.pk))}">${on ? '✓ In My picks' : '+ My picks'}<\/button>`;
+    return card(Object.assign({}, g.pk, {odds: g.pk.odds ?? null}), {controls: ctl, head});
+  }).join('') : '<p class="ac-msg">No expert prop picks match these filters.<\/p>';
+}
+
 /* ---------- agent.html ---------- */
 function page(data){
   host = 'page'; addCss(); setData(data);
   const wrap = document.querySelector('.wrap'), bar = document.querySelector('.bar'), list = document.getElementById('list'), note = document.querySelector('section.note');
   if (!wrap || !bar || !list) return;
   const box = document.createElement('div'); box.id = 'acPanel';
-  const apply = () => { const c = MODE === 'custom'; [bar, list, note].forEach(x => x && (x.style.display = c ? 'none' : '')); box.style.display = c ? '' : 'none';
-    if (c) renderPanel(); };
+  const xbox = document.createElement('div'); xbox.id = 'acExperts';
+  const apply = () => { const c = MODE !== 'agent'; [bar, list, note].forEach(x => x && (x.style.display = c ? 'none' : ''));
+    box.style.display = MODE === 'custom' ? '' : 'none'; xbox.style.display = MODE === 'experts' ? '' : 'none';
+    if (MODE === 'custom') renderPanel(); if (MODE === 'experts') renderExperts(); };
   const t = tabs(m => { setMode(m); apply(); }, MODE);
-  wrap.insertBefore(t, note || bar); wrap.insertBefore(box, bar);
-  mountPanel(box); apply();
+  wrap.insertBefore(t, note || bar); wrap.insertBefore(box, bar); wrap.insertBefore(xbox, bar);
+  mountPanel(box); mountExperts(xbox); apply();
   // + Agent on the agent's own plays (the list re-renders on every filter change)
   new MutationObserver(addButtons).observe(list, {childList: true}); addButtons();
 }
@@ -4758,15 +4829,17 @@ function hub(){
         const t = tabs(m => { setMode(m); applyHub(); }, MODE);
         root.insertBefore(t, root.firstChild);
         box = document.createElement('div'); box.className = 'ac-hubpanel'; root.insertBefore(box, t.nextSibling);
-        mountPanel(box);
+        const xb = document.createElement('div'); xb.className = 'ac-hubexperts'; root.insertBefore(xb, box.nextSibling);
+        mountPanel(box); mountExperts(xb);
       }
       applyHub();
     };
     const applyHub = () => {
       const root = av(); if (!root) return;
-      const c = MODE === 'custom';
-      [...root.children].forEach(ch => { if (!ch.classList.contains('ac-tabs') && !ch.classList.contains('ac-hubpanel')) ch.style.display = c ? 'none' : ''; });
+      const c = MODE === 'custom', x = MODE === 'experts', mine = ch => ['ac-tabs', 'ac-hubpanel', 'ac-hubexperts'].some(k => ch.classList.contains(k));
+      [...root.children].forEach(ch => { if (!mine(ch)) ch.style.display = (c || x) ? 'none' : ''; });
       const p = root.querySelector(':scope > .ac-hubpanel'); if (p) { p.style.display = c ? '' : 'none'; if (c) { panel = p; renderPanel(); } }
+      const q = root.querySelector(':scope > .ac-hubexperts'); if (q) { q.style.display = x ? '' : 'none'; if (x) { xpanel = q; renderExperts(); } }
     };
     let busy = false;
     const obs = new MutationObserver(() => { if (busy) return; busy = true; try { decorateView(); addButtons(); } finally { setTimeout(() => busy = false, 0); } });
