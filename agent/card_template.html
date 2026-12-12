@@ -23,6 +23,9 @@ h1{font:700 2.4rem/1 var(--display);letter-spacing:.01em;margin:0;text-wrap:bala
 .sub{color:var(--muted);margin:6px 0 0}
 .back{color:var(--muted);font-size:.9rem;text-decoration:none;display:inline-block;margin-bottom:8px}
 .back:hover{color:var(--ink)}
+.stale{background:var(--red-soft);color:var(--ink);border:2px solid var(--red);border-radius:8px;padding:12px 14px;margin:12px 0 0;display:grid;gap:4px}
+.stale b{font:700 1.05rem var(--display);letter-spacing:.04em;text-transform:uppercase;color:var(--red)}
+.stale[hidden]{display:none}
 .note{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:grid;gap:8px}
 .note h2{font:700 1.1rem var(--display);letter-spacing:.04em;text-transform:uppercase;margin:0}
 .note p{margin:0;max-width:70ch}
@@ -43,7 +46,7 @@ button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:v
 .pick{font:700 1.45rem/1.1 var(--display);letter-spacing:.01em}
 .who{color:var(--muted);font-size:.9rem}
 .chip{font:600 .72rem var(--body);text-transform:uppercase;letter-spacing:.08em;padding:3px 8px;border-radius:99px}
-.Strong{background:var(--turf-soft);color:var(--turf)} .Lean{background:var(--amber-soft);color:var(--amber)} .Watch{background:var(--line);color:var(--muted)}
+.Strong{background:var(--turf-soft);color:var(--turf)} .Lean{background:var(--amber-soft);color:var(--amber)} .Watch{background:var(--line);color:var(--muted)} .chip.Form{background:var(--amber-soft);color:var(--amber)}
 .odds{font:500 .95rem var(--mono);margin-left:auto}
 .why{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px 18px}
 .why div{min-width:0}
@@ -60,12 +63,15 @@ button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:v
     <a class="back" href="index.html">← Back to picks</a>
     <h1>Agent Play Card</h1>
     <p class="sub" id="sub"></p>
+    <div class="stale" id="stale" role="alert" hidden></div>
   </header>
 
   <section class="note">
     <h2>How far to trust this</h2>
     <p>Every time this page is built, the agent is replayed on every prop this season, using only games played before each one, with each price carrying the books' real hold (about 7%). Strong and Lean plays come only from play types that are making money in that replay right now. Play types that are losing are shown as Watch, so you can follow them without betting them.</p>
     <div class="bt" id="bt"></div>
+    <p><strong>Chances lane (NBA rebounds):</strong> rebound overs where the player's last-10 rebound chances (props.cash tracking) are at least 2.4 times the line. Backtest: 95-56, +16.5%. Rebound overs from hit rates alone lost money, so rebounds only come from this lane.</p>
+    <p><strong>Form lane (NBA):</strong> overs where the player's own hit rate (last 10 + season) beats the price's no-vig chance by 25+ points, his last-20 hit rate also beats it by 10+, and he hit in at least 3 of his last 5. It skips bench players in likely blowouts, points overs in low-total games, spots where a same-position starter is out (the line has usually already moved), and prices longer than +200 (often mis-scrapes). Both lanes together, backtested on every pre-game snapshot of this site: 264-175, +14.0% over 439 bets, positive in both halves and on 16 of 19 days, so these show as Lean. Every other props.cash field was tested too (defense ranks and splits, matchup rating, projection, head-to-head, minutes, shot zones, play types, team form, back-to-backs and rest, home/road splits, every book's price); none added a reliable edge, so they appear on each card as context only. Hot streaks without last-20 support lost 25% and are left out.</p>
     <p><strong>Prices:</strong> unders show the books' consensus under price and the best book where props.cash lists both sides. When it doesn't, the under price is estimated from the over and the play is capped at Lean; check it at your book. Re-check injuries close to game time.</p>
   </section>
 
@@ -78,6 +84,7 @@ button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:v
     <select id="side"><option value="all">Overs &amp; unders</option><option value="Over">Overs only</option><option value="Under">Unders only</option></select>
     <button id="strong" aria-pressed="false">Strong only</button>
     <button id="best" aria-pressed="true">Best play per player</button>
+    <button id="formOnly" aria-pressed="false">Form & Chances lanes only</button>
     <span class="count" id="count"></span>
   </div>
 
@@ -93,8 +100,31 @@ const $ = id => document.getElementById(id);
 const pct = x => x == null ? '–' : Math.round(x * 100) + '%';
 const fmtOdds = o => o == null ? '' : (o > 0 ? '+' + o : '' + o);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const state = {sport:'all', game:'all', side:'all', strong:false, best:true};
+const state = {sport:'all', game:'all', side:'all', strong:false, best:true, formOnly:false};
+const isForm = p => !!(p.lane && (p.lane.includes('Form') || p.lane.includes('Chances')));
+const sortScore = p => isForm(p) ? 1 + p.form_lane.edge : Math.abs(p.core);
 
+// 2026-12-12: stale-data banner (checked when the page is opened, not just when it was built) and
+// games that have already started are hidden.
+const LIM = DATA.stale_hours || 10;
+const parseTs = s => { const m = /(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/.exec(s || ''); return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) : null; };
+const kickDate = k => { const m = /(\d+)\/(\d+),\s*(\d+):(\d+)\s*(AM|PM)/.exec(k || ''); if (!m) return null;
+  const now = new Date(), mo = +m[1]; const y = now.getFullYear() + (now.getMonth() + 1 - mo > 6 ? 1 : mo - (now.getMonth() + 1) > 6 ? -1 : 0);
+  return new Date(y, mo - 1, +m[2], (+m[3] % 12) + (m[5] === 'PM' ? 12 : 0), +m[4]); };
+{
+  const now = new Date(), old = [];
+  for (const sp of ['nfl', 'nba']) {
+    const t = parseTs(DATA.scraped[sp]); if (!t) continue;
+    const h = (now - t) / 36e5;
+    if (h > LIM) old.push(`${sp.toUpperCase()} props.cash data is ${Math.round(h)} h old (scraped ${t.toLocaleString([], {weekday:'short', month:'numeric', day:'numeric', hour:'numeric', minute:'2-digit'})}).`);
+  }
+  if (old.length) {
+    const el = $('stale'); el.hidden = false;
+    el.innerHTML = '<b>Stale data</b>' + old.map(x => `<span>${esc(x)}</span>`).join('') +
+      '<span>The latest scrapes failed (usually props.cash logged out). Plays from this data are shown as Watch only. Do not bet them until the data refreshes.</span>';
+  }
+  DATA.plays = DATA.plays.filter(p => { const k = kickDate(p.kickoff); return !k || k > now; });
+}
 $('sub').textContent = `NFL data ${DATA.scraped.nfl} · NBA data ${DATA.scraped.nba} · ${DATA.plays.length} plays passed the agent's checks`;
 // kickoff "Thu 11/5, 8:15 PM" -> sortable number (month, day, minutes)
 const kickKey = k => { const m = /(\d+)\/(\d+),\s*(\d+):(\d+)\s*(AM|PM)/.exec(k || ''); if (!m) return 1e9;
@@ -113,6 +143,20 @@ fillGames();
 function reasons(p) {
   const out = [];
   const a = p.arch_sum, s = p.pos_sum;
+  if (isForm(p)) { const fl = p.form_lane;
+    const ctx = [fl.tot_rel == null ? '' : `game total ${fl.tot_rel >= 0 ? '+' : ''}${fl.tot_rel} vs slate median`,
+      fl.team_spread == null ? '' : (fl.team_spread < 0 ? `${p.team} favored by ${-fl.team_spread}` : fl.team_spread > 0 ? `${p.team} +${fl.team_spread} underdog` : 'pick-em'),
+      fl.key_out.length ? `other starters out: ${fl.key_out.join(', ')}` : ''].filter(Boolean).join(' · ');
+    if (fl.lane === 'Chances') out.push(['Chances lane', `${fl.rebCh} rebound chances a game over his last 10 = ${fl.chances}x tonight's line of ${p.line}; the price implies ${pct(fl.fair)}.`, ctx]);
+    else out.push(['Form lane', `Hits ${pct(fl.rate)} (L10 + season), L20 ${fl.L20 ?? '–'}%, L5 ${fl.L5}%; the price implies ${pct(fl.fair)} → ${Math.round(fl.edge * 100)} pts of edge.`, ctx]);
+    const pc = x => x ? `${x.rank} of ${x.of}` : '–';
+    const wo = (fl.wo || []).map(w => `without ${w[0]} (${w[1]} gms): ${w[2] ? w[2][1] : '–'} vs ${w[2] ? w[2][0] : '–'} with`).join(' · ');
+    out.push(['props.cash chart data (not scored)', `Usage ${fl.usage ?? '–'}% · potential assists ${fl.potAst ?? '–'} · rebound chances ${fl.rebCh ?? '–'} · FGA ${fl.fga ?? '–'} · 3PA ${fl.tpa ?? '–'} (last 10)`,
+      `Pace: ${p.opp} ${pc(fl.oppPace)}, ${p.team} ${pc(fl.ownPace)} (1 = fastest on the slate) · ${p.opp} defense rank for this stat ${fl.oppDefRank ?? '–'} (1 = toughest)` + (wo ? ' · ' + wo : '')]);
+    const m = fl.minutes || {};
+    const rest = d => d == null ? '–' : (d === 0 ? 'back-to-back' : d + (d === 1 ? ' day' : ' days') + ' rest');
+    out.push(['Context (not scored)', `H2H ${fl.H2H ?? '–'}% · last season ${fl.last_season ?? '–'}% · props.cash matchup ${fl.matchup ?? '–'} · minutes L5 ${m.l5 ?? '–'} / season ${m.season ?? '–'} · ${fl.nbooks} books quoted`,
+      `${p.player.split(' ').slice(-1)[0]}: ${rest(fl.rest)} · ${p.opp}: ${rest(fl.opp_rest)}` + (fl.venue_n ? ` · ${fl.venue} games over this line: ${fl.venue_hits} of ${fl.venue_n}` : '')]); }
   if (a.n) out.push(['Same type vs ' + p.opp, `${p.arch} players went over ${a.overs} of ${a.n} (${pct(a.rate)}); the price implied ${pct(a.imp)}. Median ${a.med > 0 ? '+' : ''}${a.med} vs their line.`,
     p.arch_games.map(g => `${g[0]} ${g[1]}→${g[2]} (${g[3]})`).join(' · ')]);
   if (s.n) out.push(['All ' + p.pos + 's vs ' + p.opp, `Over ${s.overs} of ${s.n} (${pct(s.rate)}), priced at ${pct(s.imp)}. Median ${s.med > 0 ? '+' : ''}${s.med}.`, '']);
@@ -127,19 +171,19 @@ function reasons(p) {
 
 function render() {
   let ps = DATA.plays.filter(p => (state.sport === 'all' || p.sport === state.sport) &&
-    (state.game === 'all' || p.game === state.game) && (state.side === 'all' || p.side === state.side) && (!state.strong || p.conf === 'Strong'));
+    (state.game === 'all' || p.game === state.game) && (state.side === 'all' || p.side === state.side) && (!state.strong || p.conf === 'Strong') && (!state.formOnly || isForm(p)));
   const rank = {Strong:0, Lean:1, Watch:2};
-  ps.sort((a, b) => rank[a.conf] - rank[b.conf] || Math.abs(b.core) - Math.abs(a.core));
+  ps.sort((a, b) => rank[a.conf] - rank[b.conf] || sortScore(b) - sortScore(a));
   if (state.best) { const seen = new Set(); ps = ps.filter(p => !seen.has(p.player) && seen.add(p.player)); }
   $('count').textContent = `${ps.length} shown`;
   $('list').innerHTML = ps.length ? ps.map(p => `
     <article class="t">
       <div class="top">
         <span class="pick">${esc(p.player)} ${p.side} ${p.line} ${esc(p.market)}</span>
-        <span class="chip ${p.conf}">${p.conf}</span>
+        <span class="chip ${p.conf}">${p.conf}</span>${isForm(p) ? `<span class="chip Form">${esc(p.lane)}</span>` : ''}
         <span class="odds">${fmtOdds(p.odds)}${p.price_est ? ' est.' : ''}${p.best_book && p.best_odds !== p.odds ? ` · best ${fmtOdds(p.best_odds)} ${esc(p.best_book)}` : ''}</span>
       </div>
-      <div class="who">${esc(p.pos)} · ${esc(p.arch ?? 'no type')} · ${esc(p.team)} vs ${esc(p.opp)} · ${esc(p.kickoff ?? '')} · agrees: ${p.agree.map(k => NAMES[k]).join(', ')}</div>
+      <div class="who">${esc(p.pos)} · ${esc(p.arch ?? 'no type')} · ${esc(p.team)} vs ${esc(p.opp)} · ${esc(p.kickoff ?? '')}${p.agree.length ? ' · agrees: ' + p.agree.map(k => NAMES[k]).join(', ') : ''}</div>
       <div class="why">${reasons(p).map(r => `<div><div class="k">${esc(r[0])}</div><div class="v">${esc(r[1])}</div>${r[2] ? `<div class="games">${esc(r[2])}</div>` : ''}</div>`).join('')}</div>
       ${p.risks.filter(r => !r.startsWith('thin')).length ? `<div class="risk">Risk: ${esc(p.risks.filter(r => !r.startsWith('thin')).join('; '))}</div>` : ''}
       ${p.teammates_out.length ? `<div class="who">Teammates out: ${esc(p.teammates_out.join(', '))}</div>` : ''}
@@ -148,6 +192,10 @@ function render() {
 $('sport').onchange = e => { state.sport = e.target.value; fillGames(); render(); };
 $('game').onchange = e => { state.game = e.target.value; render(); };
 $('side').onchange = e => { state.side = e.target.value; render(); };
-for (const id of ['strong', 'best']) $(id).onclick = e => { state[id] = !state[id]; e.target.setAttribute('aria-pressed', state[id]); render(); };
+for (const id of ['strong', 'best', 'formOnly']) $(id).onclick = e => { state[id] = !state[id]; e.target.setAttribute('aria-pressed', state[id]); render(); };
 render();
+</script>
+<script>
+/*__CUSTOM_JS__*/
+window.AgentCustom && window.AgentCustom.page(DATA);
 </script>

@@ -16,6 +16,35 @@ ROOT = os.path.dirname(HERE)
 INDEX = os.path.join(ROOT, 'index.html')
 OUT = os.path.join(ROOT, 'agent.html')
 LOG = os.path.join(HERE, 'plays_log.json')
+# 2026-12-12: props.cash data older than this (hours) is "stale": a banner shows on agent.html and its
+# Strong/Lean plays drop to Watch. Read from ..\alerts.json (stale_hours), default 10.
+def stale_hours():
+    try:
+        return float(json.load(open(os.path.join(ROOT, 'alerts.json'))).get('stale_hours', 10))
+    except Exception:
+        return 10.0
+
+
+def age_hours(scraped_at, now):
+    try:
+        return (now - datetime.datetime.strptime(str(scraped_at)[:16], '%Y-%m-%d %H:%M')).total_seconds() / 3600
+    except Exception:
+        return None
+
+
+def kickoff_dt(k, now):
+    """'Thu 12/10, 8:00 PM' -> datetime (PC local time); None if it can't be read."""
+    m = re.search(r'(\d+)/(\d+),\s*(\d+):(\d+)\s*(AM|PM)', k or '')
+    if not m:
+        return None
+    mo, d, h, mi = int(m[1]), int(m[2]), int(m[3]) % 12 + (12 if m[5] == 'PM' else 0), int(m[4])
+    y = now.year + (1 if now.month - mo > 6 else -1 if mo - now.month > 6 else 0)
+    try:
+        return datetime.datetime(y, mo, d, h, mi)
+    except ValueError:
+        return None
+
+
 TAB = ('      <a class="sporttab" href="agent.html" id="agentTab" '
        'title="The betting agent\'s play card" style="text-decoration:none">Agent</a>')
 
@@ -38,6 +67,22 @@ def ensure_tab(html):
             return html, False
         i = m[-1].end()
     return html[:i] + TAB + '\n' + html[i:], True
+
+CUSTOM_START, CUSTOM_END = '<!-- agent-custom:start -->', '<!-- agent-custom:end -->'
+
+def ensure_custom(html, js):
+    """put (or refresh) the My picks script on the picks page, just before </body>"""
+    block = (CUSTOM_START + '\n<script id="agentCustomScript">\n' + js.replace('</', '<\\/') +
+             '\nwindow.AgentCustom && window.AgentCustom.hub();\n</script>\n' + CUSTOM_END)
+    i, j = html.find(CUSTOM_START), html.find(CUSTOM_END)
+    if i >= 0 and j > i:
+        new = html[:i] + block + html[j + len(CUSTOM_END):]
+    else:
+        k = html.rfind('</body>')
+        if k < 0:
+            print('warning: </body> not found; My picks script not added'); return html, False
+        new = html[:k] + block + '\n' + html[k:]
+    return new, new != html
 
 REPO = 'roldanm92-lab/FootballPicks'
 
@@ -98,8 +143,10 @@ def main():
     from agent import under_odds_model
 
     plays = []
+    allres = {}   # every board prop, for the My picks sub-tab (agent_board.py)
     for sp in sources:
-        *_, res = agent.run(sp, os.path.join(data_dir, f'{sp}.json'))
+        d_sp, *_, res = agent.run(sp, os.path.join(data_dir, f'{sp}.json'))
+        allres[sp] = (d_sp, res)
         plays += [r for r in res if r['conf']]
 
     # replay summary for the trust box
@@ -136,6 +183,10 @@ def main():
             if n and sp == 'nfl':
                 summary.append(dict(label=f'{sp.upper()} {label.lower()}, last 3 weeks', n=n, roi=r))
 
+    summary.append(dict(agent.FORM_BACKTEST))
+    if getattr(agent, 'FORM_LIVE', None):
+        summary.append(dict(agent.FORM_LIVE))
+
     # Self-check: a play type whose season replay is losing money is shown as Watch only.
     season_roi = {}
     for sp in sources:
@@ -145,6 +196,8 @@ def main():
     demoted = []
     for p in plays:
         n, r = season_roi.get((p['sport'], 'over' if p['side'] == 'Over' else 'under'), (0, -1))
+        if p.get('lane'):
+            continue   # the form lane has its own replay (agent.FORM_BACKTEST)
         if p['conf'] in ('Strong', 'Lean') and (n < 30 or r < 0):
             p['conf'] = 'Watch'; p['demoted'] = True
             demoted.append(p)
@@ -152,15 +205,45 @@ def main():
         if n and (n < 30 or r < 0):
             print(f'  {sp.upper()} {kind}s losing in replay ({n} bets, {r:+.1%}): shown as Watch')
 
+    # 2026-12-12: games that already started are dropped (the 12/12 builds still listed Thursday's
+    # POR@DAL plays from 12/10 data and logged them again), and plays built on stale data are Watch only.
+    now = datetime.datetime.now()
+    lim = stale_hours()
+    ages = {sp: age_hours(scraped.get(sp), now) for sp in sources}
+    before = len(plays)
+    plays = [p for p in plays if not ((kickoff_dt(p.get('kickoff'), now) or now) < now)]
+    if len(plays) < before:
+        print(f'  dropped {before - len(plays)} play(s) for games that already started')
+    for sp, age in ages.items():
+        if age is not None and age > lim:
+            n = 0
+            for p in plays:
+                if p['sport'] == sp and p['conf'] in ('Strong', 'Lean'):
+                    p['conf'] = 'Watch'; p['stale'] = True; n += 1
+            print(f'  WARNING: {sp.upper()} props.cash data is {age:.0f} h old (limit {lim:.0f} h): '
+                  f'{n} Strong/Lean play(s) shown as Watch, stale banner on the page')
+
+    # 2026-12-12: the whole board (both sports) for the My picks sub-tab, after every check above
+    import agent_board
+    board = []
+    for sp, (d_sp, res) in allres.items():
+        board += agent_board.board_entries(d_sp, sp, res)
+    custom_js = open(os.path.join(HERE, 'agent_custom.js'), encoding='utf-8').read()
+
     tpl = open(os.path.join(HERE, 'card_template.html'), encoding='utf-8').read()
-    payload = json.dumps({'plays': plays, 'scraped': scraped, 'summary': summary,
+    payload = json.dumps({'plays': plays, 'scraped': scraped, 'summary': summary, 'board': board,
+                          'ages': ages, 'stale_hours': lim,
                           'built': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})
     page = ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-            + tpl.replace('__DATA__', payload.replace('</', '<\\/')) + '\n</html>\n')
+            + tpl.replace('__DATA__', payload.replace('</', '<\\/'))
+                 .replace('/*__CUSTOM_JS__*/', custom_js.replace('</', '<\\/')) + '\n</html>\n')
     open(OUT, 'w', encoding='utf-8').write(page)
 
     html2, added = (html, False) if a.no_tab else ensure_tab(html)
+    if not a.no_tab:   # 2026-12-12: "+ Agent" buttons and the My picks sub-tab on the picks page
+        html2, injected = ensure_custom(html2, custom_js)
+        added = added or injected
     if added:
         open(INDEX, 'w', encoding='utf-8').write(html2)
 
@@ -176,7 +259,7 @@ def main():
         if k not in seen:
             log.append(dict(date=today, sport=p['sport'], game=p['game'], kickoff=p['kickoff'], player=p['player'],
                             market=p['market'], line=p['line'], side=p['side'], odds=p['odds'],
-                            conf=p['conf'], core=p['core'], result=None))
+                            conf=p['conf'], core=p['core'], lane=p.get('lane'), result=None))
     json.dump(log, open(LOG, 'w'), indent=1)
     if a.push:
         push_page(OUT, a.token_file)

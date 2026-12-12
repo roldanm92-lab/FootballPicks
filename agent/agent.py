@@ -310,13 +310,168 @@ def evaluate(d, sport, rows, arch, comps):
             teammates_out=outs[:5], risks=risks))
     return out
 
+# ---------- NBA form lane (v1.4, 2026-11-09) ----------
+# v1.4: every props.cash field was tested on the snapshot history (see project note nba_form_matchup_backtest_addendum.md).
+# Only the L20 hit rate added real value: lane plays whose L20 hit rate also beats the price by 10+ points went
+# 199-146, +11.5% (345 bets; to 11/1 +9.4%, 11/2+ +16.4%); lane plays WITHOUT that went -25% in both halves -> dropped.
+# Tested, no stable edge (shown on cards as context only): defense rank / splits, matchup rating, projection, H2H,
+# last-season hit rate, minutes trend, position ranks, favorability, shot zones, play types, opponent points allowed,
+# recent scoring, team records, line vs last meeting, books' no-vig price (vs the modeled one) and best-book price,
+# back-to-backs / rest (player and opponent) and home/road hit rates at the line.
+# A walk-forward model on all fields together predicted worse than the books' prices.
+# Backtest on every pre-game snapshot in the repo history (10/20-11/8, 19,910 graded overs, all overs -8.6%):
+#   own hit rate (L10 + season, weighted) beats the no-vig price by 25+ points, L5 >= 60%, healthy, one prop per player,
+#   minus three avoid rules, odds <= +200  ->  +5.1% on 424 bets (both halves positive). Unproven: Watch only.
+# Tested and NOT used (no edge or not stable): defense rank, soft-defense + boosts (-0.1% on 651), high totals,
+# teammate out as a boost (worse: books already move the line), minutes trend, 1+ threes (-15.8%).
+FORM_EDGE, FORM_L5, FORM_L20 = 0.25, 60, 0.10
+FORM_SKIP = {'Turnovers', '1Q Rebounds', '1Q Assists', 'Steals', 'Blocks', '1Q 3-Pointers', '1Q Pts + Reb + Ast',
+             '3-Pointers', 'Double Double', 'Triple Double', 'Rebounds'}   # rebounds go through the Chances lane
+# v1.5: rebound overs only when the player's last-10 rebound CHANCES (props.cash feed) are >= 2.4x the line:
+# 95-56, +16.5% (151 bets; both halves +). Form lane without rebounds: 169-119, +12.7% (288).
+CHANCES_MIN = 2.4
+FORM_BACKTEST = dict(label='NBA Form + Chances lanes, backtest 10/20-11/8', n=439, roi=0.140)
+# Live record of the lanes' logged plays (plays_log.json graded vs props.cash box scores, 2026-11-27):
+#   293-252, -0.1% on 545; 11/9-11/17 -8.7% (272), 11/18-11/25 +8.5% (273). Update when re-graded.
+FORM_LIVE = dict(label='NBA Form + Chances lanes, live 11/9-11/25', n=545, roi=-0.001)
+POS_GROUP = {'PG': 'G', 'SG': 'G', 'G': 'G', 'SF': 'F', 'PF': 'F', 'F': 'F', 'C': 'C'}
+
+def form_lane(d, res):
+    """Tag NBA overs whose own hit rate clearly beats the price (see notes above). Adds lane='Form', conf Watch."""
+    games = {g['id']: g for g in d['games']}
+    totals = [g['total'] for g in d['games'] if g.get('total')]
+    med = statistics.median(totals) if totals else None
+    players = d['players']
+    mins = lambda n: ((players.get(n) or {}).get('minutes') or {}).get('season') or 0
+    cands = {}
+    for p in d['props']:
+        mkt, odds, h = p['market'], p.get('odds'), p.get('hit') or {}
+        roster = (players.get(p['player']) or {}).get('roster') or []
+        if odds is None or odds > 200 or any(norm(r[0]) == norm(p['player']) and r[2] in ('Questionable', 'Doubtful', 'Out')
+                                             for r in roster):
+            continue
+        g = games.get(p['game'], {})
+        sp = g.get('spread'); team_sp = None if sp is None else (sp if g.get('fav') == p['team'] else -sp)
+        if mkt == 'Rebounds':   # ---- Chances lane
+            adv = (players.get(p['player']) or {}).get('adv') or {}
+            ch = adv.get('rebCh_l10')
+            if ch and ch / max(p['line'], 0.5) >= CHANCES_MIN and not (team_sp is not None and abs(team_sp) >= 10 and mins(p['player']) < 24):
+                fair = implied(odds)
+                k = (p['player'], p['game'])
+                score = ch / max(p['line'], 0.5) / 10
+                if k not in cands or score > cands[k][1]:
+                    tot_rel = (g['total'] - med) if (g.get('total') and med) else None
+                    cands[k] = (p, score, None, fair, tot_rel, team_sp, [], 'Chances', round(ch / max(p['line'], 0.5), 2))
+            continue
+        if mkt in FORM_SKIP or h.get('L10') is None or h.get('L5') is None or h['L5'] < FORM_L5:
+            continue
+        n26 = (p.get('hitN') or {}).get('2026') or 0
+        parts = [(h['L10'] / 100, 10)] + ([(h['2026'] / 100, n26)] if h.get('2026') is not None and n26 else [])
+        rate = sum(a * b for a, b in parts) / sum(b for _, b in parts)
+        fair = implied(odds); edge = rate - fair
+        if edge < FORM_EDGE:
+            continue
+        if h.get('L20') is None or h['L20'] / 100 - fair < FORM_L20:
+            continue   # the hot streak must also show over the last 20
+        tot_rel = (g['total'] - med) if (g.get('total') and med) else None
+        key_out = [(r[0], r[1]) for r in roster if norm(r[0]) != norm(p['player']) and r[2] in ('Out', 'Doubtful')
+                   and mins(r[0]) >= 24]
+        # avoid rules (losing in both halves of the backtest)
+        if team_sp is not None and abs(team_sp) >= 10 and mins(p['player']) < 24:
+            continue   # bench player, likely blowout: -12%
+        if mkt in ('Points', 'Pts + Reb + Ast') and tot_rel is not None and tot_rel <= -2:
+            continue   # scoring over in a low-total game: -16%
+        if any(POS_GROUP.get(pos) == POS_GROUP.get(p['pos']) for _, pos in key_out):
+            continue   # same-position starter out: line already bumped, -16%
+        k = (p['player'], p['game'])
+        if k not in cands or edge > cands[k][1]:
+            cands[k] = (p, edge, rate, fair, tot_rel, team_sp, key_out, 'Form', None)
+    from datetime import datetime, timedelta, date
+    try:
+        from zoneinfo import ZoneInfo; ET = ZoneInfo('America/New_York')
+    except Exception:
+        ET = None
+    def gdate(g):
+        try:
+            t = datetime.fromisoformat(g['time'].replace('Z', '+00:00'))
+            return (t.astimezone(ET) if ET else t - timedelta(hours=5)).date()
+        except Exception:
+            return None
+    def ldate(md, ref):
+        m, dd = map(int, md.split('/'))
+        return date(ref.year if m <= ref.month else ref.year - 1, m, dd)
+    def last_game(name, ref):
+        lg = ((players.get(name) or {}).get('log') or {}).get('Points') or []
+        ds = [ldate(x[0], ref) for x in lg if ldate(x[0], ref) < ref]
+        return max(ds) if ds else None
+    team_last = {}
+    def rest_ctx(p, g):
+        # back-to-back / rest days for the player and the opponent (from game logs), home/road hit rate at this line
+        gd = gdate(g)
+        if not gd:
+            return {}
+        lp = last_game(p['player'], gd)
+        if p['opp'] not in team_last:
+            ds = [last_game(n, gd) for n, q in players.items() if q.get('team') == p['opp']]
+            ds = [x for x in ds if x]
+            team_last[p['opp']] = max(ds) if ds else None
+        lo = team_last[p['opp']]
+        road = g.get('home') != p['team']
+        lg = ((players.get(p['player']) or {}).get('log') or {}).get(p['market']) or []
+        same = [x for x in lg if x[2] is not None and x[1].startswith('@') == road]
+        return dict(rest=None if not lp else (gd - lp).days - 1, opp_rest=None if not lo else (gd - lo).days - 1,
+                    venue='road' if road else 'home', venue_hits=sum(1 for x in same if x[2] > p['line']), venue_n=len(same))
+    idx = {(r['player'], r['market'], r['line']): r for r in res}
+    tagged = 0
+    for p, edge, rate, fair, tot_rel, team_sp, key_out, lane, chances in cands.values():
+        r = idx.get((p['player'], p['market'], p['line']))
+        if r is None:
+            continue
+        if r['side'] != 'Over':
+            if r['conf']:
+                continue   # the main model has a play on the under; leave it
+            r.update(side='Over', odds=p['odds'], best_odds=p['odds'], best_book=None, price_est=False, agree=[], against=[])
+        r['lane'] = lane if not r['conf'] else 'Comps + ' + lane
+        r['conf'] = 'Lean'   # own replay: +11.5% on 345 bets; self-check in build_agent leaves Form plays alone
+        pl = players.get(p['player']) or {}
+        bk = (pl.get('books') or {}).get(p['market']) or {}
+        rows = [b for b in (bk.get('rows') or []) if b[1] is not None] if bk.get('line') == p['line'] else []
+        best = max(rows, key=lambda b: b[1]) if rows else None
+        if best and best[1] > p['odds']:
+            r['best_odds'], r['best_book'] = best[1], best[0]
+        adv = pl.get('adv') or {}
+        opp_t = (d.get('teams') or {}).get(p['opp']) or {}
+        own_t = (d.get('teams') or {}).get(p['team']) or {}
+        stat_key = {'Points': 'PTS', 'Rebounds': 'TRB', 'Assists': 'AST', 'Pts + Reb + Ast': 'PRA', 'Pts + Reb': 'PR',
+                    'Pts + Ast': 'PA', 'Reb + Ast': 'RA', 'Steals + Blocks': 'SB', '1Q Points': 'Q1PTS'}.get(p['market'])
+        ww = [w for w in (pl.get('withWithout') or []) if w.get('status') in ('Out', 'Doubtful')]
+        r['form_lane'] = dict(lane=lane, chances=chances, edge=round(edge, 3), rate=None if rate is None else round(rate, 3),
+                              fair=round(fair, 3), L5=p['hit'].get('L5'),
+                              usage=adv.get('usage_l10'), potAst=adv.get('astOpp_l10'), rebCh=adv.get('rebCh_l10'),
+                              fga=adv.get('fga_l10'), tpa=adv.get('tpa_l10'),
+                              oppPace=opp_t.get('pace'), ownPace=own_t.get('pace'),
+                              oppDefRank=(opp_t.get('defOverall') or {}).get(stat_key, [None, None])[1] if stat_key else None,
+                              wo=[[w['teammate'], w.get('gamesWithout'), (w.get('splits') or {}).get(
+                                  {'Points': 'Points', 'Rebounds': 'Rebounds', 'Assists': 'Assists'}.get(p['market'], 'Points'))]
+                                  for w in ww][:2],
+                              L10=p['hit'].get('L10'), L20=p['hit'].get('L20'), H2H=p['hit'].get('H2H'),
+                              last_season=p['hit'].get('2025'), matchup=p.get('matchupRating'),
+                              minutes=pl.get('minutes'), nbooks=len(rows), **rest_ctx(p, games.get(p['game'], {})),
+                              tot_rel=None if tot_rel is None else round(tot_rel, 1), team_spread=team_sp,
+                              key_out=[f'{n} ({pos})' for n, pos in key_out])
+        tagged += 1
+    return tagged
+
 def run(sport, path):
     d = json.load(open(path))
     rows = build_rows(d)
     arch = build_archetypes(d, sport)
     tiers = defense_tiers(rows)
     comps = build_comps(rows, arch, tiers)
-    return d, rows, arch, tiers, comps, evaluate(d, sport, rows, arch, comps)
+    res = evaluate(d, sport, rows, arch, comps)
+    if sport == 'nba':
+        form_lane(d, res)
+    return d, rows, arch, tiers, comps, res
 
 if __name__ == '__main__':
     for sport in sys.argv[1:] or ['nfl', 'nba']:
