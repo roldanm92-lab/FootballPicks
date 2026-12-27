@@ -1733,6 +1733,23 @@ function renderGameCard(sport, g){
     }
   }
 
+  /* incentives-temp start */
+  if(sport==='nfl' && g.team1Abbrev && g.team2Abbrev){
+    const INC = {"from":"2026-12-27","to":"2026-12-29","games":{"CAR|PIT":[{"p":"Tommy Tremble","t":"CAR","need":"8 catches","pay":"$250K","note":"50 on the season","off":0},{"p":"Tommy Tremble","t":"CAR","need":"73 receiving yards","pay":"$250K","note":"500 on the season","off":0},{"p":"Jalen Coker","t":"CAR","need":"130 receiving yards","pay":"$1M","note":"850 on the season. Added to 2027 salary, not a bonus now","off":0}],"LAC|MIA":[{"p":"Charlie Kolar","t":"LAC","need":"2 catches","pay":"$100K","note":"25 on the season","off":0}],"BAL|CLE":[{"p":"Justice Hill","t":"BAL","need":"31 rushing yards","pay":"$250K","note":"500 on the season","off":0}],"NE|NYJ":[{"p":"Hunter Henry","t":"NE","need":"1 catch","pay":"$400K","note":"50 on the season","off":0},{"p":"Hunter Henry","t":"NE","need":"6 catches","pay":"+$400K","note":"55 on the season, $800K total","off":0}],"ARI|NO":[{"p":"Tyler Allgeier","t":"ARI","need":"72 rushing yards","pay":"$250K","note":"750 on the season","off":0}],"KC|SF":[{"p":"Kenneth Walker III","t":"KC","need":"13 scrimmage yards","pay":"$200K","note":"1,350 on the season","off":0},{"p":"Kenneth Walker III","t":"KC","need":"163 scrimmage yards","pay":"+$200K","note":"1,500 on the season, $400K total","off":0},{"p":"Noah Gray","t":"KC","need":"2 catches","pay":"$150K","note":"30 on the season","off":0},{"p":"Keenan Allen","t":"SF","need":"8 catches","pay":"$250K","note":"70 on the season","off":0},{"p":"Deebo Samuel","t":"SF","need":"Scrimmage yards and 2 TDs","pay":"$500K each","note":"OUT this week (shoulder)","off":1}],"DAL|JAC":[{"p":"Chris Rodriguez Jr.","t":"JAC","need":"1 rushing TD","pay":"$125K","note":"8 on the season. Added to future salary","off":0},{"p":"Bhayshul Tuten","t":"JAC","need":"209 rushing yards","pay":"No bonus","note":"Milestone only: 1,000 on the season, 3 games left","off":0},{"p":"Ryan Flournoy","t":"DAL","need":"8 receiving yards","pay":"$500K","note":"Can't pay: also needed a playoff berth, and Dallas is eliminated","off":1}],"DET|NYG":[{"p":"Isaiah Likely","t":"NYG","need":"1 receiving TD","pay":"$250K","note":"10 on the season","off":0},{"p":"Isaiah Likely","t":"NYG","need":"7 catches","pay":"$250K","note":"80 on the season","off":0},{"p":"Isaiah Likely","t":"NYG","need":"67 receiving yards","pay":"$250K","note":"850 on the season","off":0}]}};
+    const iAb = a => { a=String(a||'').toUpperCase(); return ({JAX:'JAC',LAR:'LA',WSH:'WAS'})[a] || a; };
+    const day = g.date ? g.date.toLocaleDateString('en-CA',{timeZone:'America/New_York'}) : '';
+    const rows = (day>=INC.from && day<=INC.to) ? INC.games[[g.team1Abbrev,g.team2Abbrev].map(iAb).sort().join('|')] : null;
+    if(rows){
+      const el = document.createElement('div');
+      el.className = 'prorow pcplays incentives';
+      el.style.display = 'block';
+      el.innerHTML = `<div class="col"><div class="lbl">Incentives<div class="propnote">Still needed</div></div><div class="val">` +
+        rows.map(x=>`<div class="pcrow"${x.off?' style="opacity:.6"':''}><span>${esc(x.p)} <span class="propnote">${esc(x.t)}</span> — ${esc(x.need)}<div class="propnote">${esc(x.note)}</div></span>` +
+          `<span class="hr${x.off||x.pay==='No bonus'?'':' hi'}">${esc(x.pay)}</span></div>`).join('') + `</div></div>`;
+      body.appendChild(el);
+    }
+  }
+  /* incentives-temp end */
   // Picks section
   const sec = document.createElement('div');
   sec.className='picksec';
